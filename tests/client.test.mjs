@@ -104,3 +104,20 @@ test("verifyWebhookSignature matches the gateway HMAC format", () => {
   assert.equal(verifyWebhookSignature({ secret, timestamp: ts, body, signature: sig }), true);
   assert.equal(verifyWebhookSignature({ secret, timestamp: ts, body, signature: "00" }), false);
 });
+
+test("registerSelfie never forwards photoId (not a field this endpoint accepts)", async () => {
+  const seen = capture({ face_found: true, point_id: "pt1" });
+  // A plain-JS caller has no type to stop them sending photoId; both the JSON
+  // and multipart paths must drop it so the endpoint sees the same shape.
+  await sr.registerSelfie("c", { userId: "u1", url: "https://x/a.jpg", photoId: "img-42" });
+  assert.equal("photoId" in JSON.parse(seen.body), false);
+  await sr.registerSelfie("c", { userId: "u1", file: new Uint8Array([1]), photoId: "img-42" });
+  assert.equal(seen.body.has("photoId"), false);
+});
+
+test("registerSelfie fails locally when userId is missing, without a round-trip", () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response("{}"); };
+  assert.throws(() => sr.registerSelfie("c", { file: new Uint8Array([1]) }), SightRadarError);
+  assert.equal(calls, 0);
+});
