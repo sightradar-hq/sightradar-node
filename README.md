@@ -206,7 +206,7 @@ Index / search / detect / registerSelfie accept exactly one image source (regist
 - 🔑 **Get an API key:** [sightradar.com/login](https://sightradar.com/login)
 - 💸 **Pricing:** [sightradar.com/pricing](https://sightradar.com/pricing)
 - 🔄 **Migrate from AWS Rekognition:** [sightradar.com/migrate](https://sightradar.com/migrate)
-- 🐍 **Python SDK:** [github.com/sightradar-hq/sightradar-python](https://github.com/sightradar-hq/sightradar-python)
+- 🐍 **Python SDK:** [pypi.org/project/sightradar](https://pypi.org/project/sightradar/)
 
 ## License
 
