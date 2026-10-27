@@ -121,3 +121,54 @@ test("registerSelfie fails locally when userId is missing, without a round-trip"
   assert.throws(() => sr.registerSelfie("c", { file: new Uint8Array([1]) }), SightRadarError);
   assert.equal(calls, 0);
 });
+
+test("verifyWebhookSignature HMAC matches node:crypto across key/body sizes", () => {
+  const ts = Math.floor(Date.now() / 1000);
+  const cases = [
+    ["s", ""],
+    ["whsec_short", "{}"],
+    ["k".repeat(64), "x".repeat(55)],                       // one-block boundary
+    ["k".repeat(65), "x".repeat(56)],                       // key > block, two-block message
+    ["whsec_" + "a".repeat(200), JSON.stringify({ batch_id: "b1", photos: Array(40).fill("p") })],
+    ["ünïcödé-secret", '{"name":"Zoë ☃ 日本"}'],
+  ];
+  for (const [secret, body] of cases) {
+    const sig = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
+    assert.equal(verifyWebhookSignature({ secret, timestamp: ts, body, signature: sig }), true, `case ${JSON.stringify([secret.length, body.length])}`);
+    const tampered = sig.slice(0, -1) + (sig.endsWith("0") ? "1" : "0");
+    assert.equal(verifyWebhookSignature({ secret, timestamp: ts, body, signature: tampered }), false);
+  }
+  // Upper-case hex from a proxy still verifies; stale timestamps do not.
+  const sig = createHmac("sha256", "whsec_x").update(`${ts}.{}`).digest("hex");
+  assert.equal(verifyWebhookSignature({ secret: "whsec_x", timestamp: ts, body: "{}", signature: sig.toUpperCase() }), true);
+  assert.equal(verifyWebhookSignature({ secret: "whsec_x", timestamp: ts - 3600, body: "{}", signature: createHmac("sha256", "whsec_x").update(`${ts - 3600}.{}`).digest("hex") }), false);
+});
+
+test("transient retry cancels the abandoned response body", async () => {
+  let cancelled = 0;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) {
+      const stream = new ReadableStream({ cancel() { cancelled++; } });
+      return new Response(stream, { status: 429, headers: { "retry-after": "0" } });
+    }
+    return new Response(JSON.stringify({ balance_credits: 7 }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const retrying = new SightRadar({ apiKey: "frs_test", maxRetries: 2 });
+  const w = await retrying.wallet();
+  assert.equal(w.balance_credits, 7);
+  assert.equal(calls, 2);
+  assert.equal(cancelled, 1);
+});
+
+test("mutations without an idempotencyKey are not retried", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response(JSON.stringify({ error: "busy" }), { status: 503, headers: { "content-type": "application/json" } });
+  };
+  const retrying = new SightRadar({ apiKey: "frs_test", maxRetries: 3 });
+  await assert.rejects(() => retrying.createCollection("c"), SightRadarError);
+  assert.equal(calls, 1);
+});
