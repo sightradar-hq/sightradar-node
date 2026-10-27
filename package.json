@@ -1,6 +1,6 @@
 {
   "name": "sightradar",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Official Node.js / TypeScript client for the SightRadar face recognition API",
   "type": "module",
   "main": "./dist/index.cjs",
