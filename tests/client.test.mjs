@@ -297,16 +297,19 @@ test("listBatches sends the cursor and returns the next one", async () => {
   });
 });
 
-test("batchStatuses posts batch_ids and needs at least one", async () => {
+test("batchStatuses posts batch_ids; an empty list resolves empty without a request", async () => {
   const ids = ["bb237a15-86a2-41d6-af78-a19d4b8f970b", "8c6d8f5d-c8cc-42d2-b04b-4ed45bcebe5e"];
   const seen = capture({ batches: [{ batch_id: ids[0], status: "processing", pending: 3 }] });
   const out = await sr.batchStatuses(ids);
   assert.equal(seen.method + " " + seen.path, "POST /v1/batches/statuses");
   assert.deepEqual(JSON.parse(seen.body), { batch_ids: ids });
   assert.equal(out.batches[0].pending, 3);
+  // A retry can requeue nothing (batch_ids: []). Polling that result, as the
+  // README shows, must not throw and must not send the 400-bound body.
   let calls = 0;
   globalThis.fetch = async () => { calls++; return new Response("{}"); };
-  assert.throws(() => sr.batchStatuses([]), SightRadarError);
+  assert.deepEqual(await sr.batchStatuses([]), { batches: [] });
+  assert.throws(() => sr.batchStatuses(undefined), SightRadarError);
   assert.equal(calls, 0);
 });
 

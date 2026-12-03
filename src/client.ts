@@ -601,11 +601,15 @@ export class SightRadar {
    * you do not own, and ids that do not exist, are left out. The order follows
    * `batchIds`. Useful for polling the batches reopened by
    * {@link executeFailedBatchRequeue}. Free.
+   *
+   * An empty `batchIds` resolves with `{ batches: [] }` without a request, so
+   * the `batch_ids` of a retry that requeued nothing can be passed straight in.
    */
   batchStatuses(batchIds: string[]): Promise<BatchStatusesResult> {
-    if (!Array.isArray(batchIds) || batchIds.length === 0) {
-      throw new SightRadarError("batchStatuses needs at least one batch id");
+    if (!Array.isArray(batchIds)) {
+      throw new SightRadarError("batchStatuses needs an array of batch ids");
     }
+    if (batchIds.length === 0) return Promise.resolve({ batches: [] });
     return this.request<BatchStatusesResult>("/v1/batches/statuses", {
       method: "POST",
       jsonBody: { batch_ids: batchIds },
@@ -668,8 +672,10 @@ export class SightRadar {
   /**
    * Step 2: run the retry described by a preview. Billable: retried photos are
    * charged when they are processed. Fewer photos than the preview selected may
-   * be requeued if some stopped being eligible. `batch_ids` lists the batches
-   * that were reopened; poll them with {@link batchStatuses}.
+   * be requeued if some stopped being eligible, down to none (`requeued: 0` with
+   * an empty `batch_ids`). That is still a successful, used-up execute.
+   * `batch_ids` lists the batches that were reopened; poll them with
+   * {@link batchStatuses}.
    *
    * A preview can be executed once. This call is never retried automatically:
    * after an error, check {@link batchStatuses} or make a new preview before
