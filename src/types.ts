@@ -7,6 +7,16 @@ export interface Collection {
   face_count: number;
   selfie_count: number;
   created_at?: string;
+  /** `postgres` = the gateway's count registry, `engine` = a live engine read (for example with `verify`). */
+  counts_source?: "postgres" | "engine" | string;
+  /** Present on `deletion_pending` collections: when the soft delete becomes permanent. */
+  purge_after?: string;
+}
+
+/** Options for {@link SightRadar.describeCollection} and {@link SightRadar.collectionMetrics}. */
+export interface DescribeCollectionOptions {
+  /** Force a live engine read of the counts instead of the gateway's count registry. */
+  verify?: boolean;
 }
 
 export interface Match {
@@ -116,10 +126,115 @@ export interface Batch {
   [key: string]: unknown;
 }
 
+export interface ListBatchesOptions {
+  /** Page size, 1-100. Default 25. */
+  limit?: number;
+  /** Cursor: `next_before_created` of the previous page. Send it together with `beforeId`. */
+  beforeCreated?: string;
+  /** Cursor: `next_before_id` of the previous page. Send it together with `beforeCreated`. */
+  beforeId?: string;
+}
+
 export interface ListBatchesResult {
   batches: Batch[];
   has_more?: boolean;
+  /** Present when `has_more` is true. Pass as `beforeCreated`. */
+  next_before_created?: string;
+  /** Present when `has_more` is true. Pass as `beforeId`. */
+  next_before_id?: string;
   [key: string]: unknown;
+}
+
+/** Result of {@link SightRadar.batchStatuses}: the requested batches you own, in the order asked. */
+export interface BatchStatusesResult {
+  batches: Batch[];
+  [key: string]: unknown;
+}
+
+export interface ListFailedBatchPhotosOptions {
+  /** Inclusive bound on when the photo was submitted (RFC 3339). */
+  createdAfter?: string;
+  /** Exclusive bound on when the photo was submitted (RFC 3339). */
+  createdBefore?: string;
+  /** Page size, 1-1000. Default 500. */
+  limit?: number;
+  /** Cursor: `next_after_created` of the previous page. Send it together with `afterId`. */
+  afterCreated?: string;
+  /** Cursor: `next_after_id` of the previous page. Send it together with `afterCreated`. */
+  afterId?: string;
+}
+
+/** One failed, uncharged batch photo. */
+export interface FailedBatchPhoto {
+  batch_id: string;
+  collection_id: string;
+  /** Empty when the photo was submitted without one. */
+  external_id?: string;
+  photo_index: number;
+  op: BatchOp | string;
+  image_url: string;
+  reason_code: string;
+  /** When the photo was submitted. */
+  created_at: string;
+  /** When the photo reached its final failed state. */
+  failed_at: string;
+}
+
+export interface FailedBatchPhotosPage {
+  photos: FailedBatchPhoto[];
+  has_more: boolean;
+  /** Present when `has_more` is true. Pass as `afterCreated`. */
+  next_after_created?: string;
+  /** Present when `has_more` is true. Pass as `afterId`. */
+  next_after_id?: string;
+}
+
+/** The failure reasons a retry wave accepts. `image_fetch_failed` is not one of them. */
+export type RequeueReasonCode = "insufficient_credits" | "internal_error" | "retry_exhausted";
+
+export interface PreviewFailedBatchRequeueOptions {
+  reasonCode: RequeueReasonCode;
+  /** Max photos to retry in this wave, 1-5000. Default 500. */
+  limit?: number;
+  /** Inclusive bound on when the original photo was submitted (RFC 3339). */
+  createdAfter?: string;
+  /** Exclusive bound on when the original photo was submitted (RFC 3339). */
+  createdBefore?: string;
+  /** Spread the retries out, 0-60 seconds. Default 1. */
+  staggerSeconds?: number;
+}
+
+/**
+ * Result of {@link SightRadar.previewFailedBatchRequeue}. Nothing has been
+ * retried or charged. `balance_credits` and `has_estimated_balance` are a
+ * snapshot, not a reservation.
+ */
+export interface RequeuePreview {
+  /** Pass to {@link SightRadar.executeFailedBatchRequeue}. Valid ten minutes, usable once. */
+  preview_id: string;
+  preview_expires_at: string;
+  reason_code: RequeueReasonCode | string;
+  /** How many photos the retry would cover. */
+  selected: number;
+  limit: number;
+  stagger_seconds: number;
+  execute: false;
+  credits_per_photo: number;
+  estimated_credits: number;
+  balance_credits: number;
+  has_estimated_balance: boolean;
+}
+
+/** Result of {@link SightRadar.executeFailedBatchRequeue}. */
+export interface RequeueResult {
+  preview_id: string;
+  reason_code: RequeueReasonCode | string;
+  preview_selected: number;
+  /** Can be lower than `preview_selected` when eligibility changed after the preview. */
+  requeued: number;
+  /** The batches that were reopened; poll them with {@link SightRadar.batchStatuses}. */
+  batch_ids: string[];
+  execute: true;
 }
 
 export interface BatchPhotoStatus {
@@ -160,6 +275,30 @@ export interface Webhook {
 
 export interface ListWebhooksResult {
   webhooks: Webhook[];
+  [key: string]: unknown;
+}
+
+/** A webhook delivery that used up its retry budget. Metadata only. */
+export interface WebhookDeadLetter {
+  delivery_id: string;
+  webhook_endpoint_id?: string;
+  url?: string;
+  idempotency_key?: string;
+  attempts?: number;
+  failed_at?: string;
+  last_status_code?: number;
+  last_error?: string;
+  [key: string]: unknown;
+}
+
+export interface ListWebhookDeadLettersResult {
+  dead_letters: WebhookDeadLetter[];
+  [key: string]: unknown;
+}
+
+export interface ReplayWebhookDeadLettersResult {
+  /** How many deliveries were queued to be sent again. */
+  requeued: number;
   [key: string]: unknown;
 }
 
@@ -235,6 +374,113 @@ export interface DeleteCollectionOptions {
 export interface DeletePhotoOptions {
   immediate?: boolean;
   compliance?: boolean;
+}
+
+export interface DeleteSelfieOptions {
+  /** Only delete the copy registered under this userId. */
+  userId?: string;
+  /** Record the erasure as compliance-class in your audit trail. The delete itself is the same. */
+  compliance?: boolean;
+}
+
+export interface DeleteUserSelfiesOptions {
+  /** Record the erasure as compliance-class in your audit trail. The delete itself is the same. */
+  compliance?: boolean;
+}
+
+/**
+ * Result of {@link SightRadar.deleteSelfie} or {@link SightRadar.deleteUserSelfies}.
+ * These deletes are always immediate and never restorable.
+ */
+export interface SubjectDeletion {
+  collection_id: string;
+  /** The selfieId from the call (selfie delete only). */
+  selfie_id?: string;
+  /** The userId from the call, when one was given. */
+  user_id?: string;
+  /** Point ids of the removed selfies (the `point_id` returned at registration). Empty when nothing was stored. */
+  deleted: string[];
+  deleted_selfie_ids: string[];
+  deleted_user_ids: string[];
+  /** Always empty: a delete that cannot be completed is a 503, never a partial success. */
+  unsuccessful: unknown[];
+  deleted_count: number;
+  mode: "immediate" | string;
+  compliance: boolean;
+  /** Always true on success: no matching selfie remains. */
+  verified: boolean;
+  /** Always false. */
+  restorable: boolean;
+}
+
+export interface UsageDailyOptions {
+  /** Window length in days. Default 30, max 365. */
+  days?: number;
+  /** Window start, inclusive (YYYY-MM-DD or RFC 3339). Requires `to`. */
+  from?: string;
+  /** Window end, exclusive (YYYY-MM-DD or RFC 3339); a bare date includes that whole day. Requires `from`. */
+  to?: string;
+}
+
+/** One operation's daily series in {@link UsageDaily}. Arrays align with `dates`. */
+export interface UsageDailyOp {
+  op: string;
+  calls: number[];
+  credits: number[];
+  total_calls: number;
+  total_credits: number;
+}
+
+/** Result of {@link SightRadar.usageDaily}. Every array is the same length as `dates`. */
+export interface UsageDaily {
+  days: number;
+  from: string;
+  to: string;
+  /** UTC day axis, oldest first. */
+  dates: string[];
+  /** Per-operation series, ordered by spend in the window, highest first. */
+  ops: UsageDailyOp[];
+  /** Combined operations cost per day. Excludes storage. */
+  ops_total_credits: number[];
+  ops_total_calls: number[];
+  storage: {
+    /** Credits actually debited that day. */
+    credits: number[];
+    /** Full daily charge owed. */
+    credits_owed: number[];
+    /** Stored face vectors that day. */
+    vector_count: number[];
+    total_credits: number;
+    total_credits_owed: number;
+    /** True when at least one day is a projection that was never billed. */
+    any_dry_run: boolean;
+  };
+  /** Per-day grand total: `ops_total_credits` + `storage.credits_owed`. */
+  total_credits: number[];
+  [key: string]: unknown;
+}
+
+export interface UsageStorageDay {
+  billing_date: string;
+  vector_count: number;
+  credits: number;
+  credits_owed: number;
+  /** Credits per million vectors per day. */
+  rate_credits_per_mvec_day: number;
+  dry_run: boolean;
+  /** When the day's charge was debited (UTC), or null when nothing was debited. */
+  charged_at: string | null;
+}
+
+/** Result of {@link SightRadar.usageStorage}. `series` is newest first. */
+export interface UsageStorage {
+  days: number;
+  series: UsageStorageDay[];
+  total_credits: number;
+  total_credits_owed: number;
+  total_vector_days: number;
+  latest_vector_count: number;
+  [key: string]: unknown;
 }
 
 /** 202 body from {@link SightRadar.deleteCollection}. */

@@ -127,6 +127,29 @@ const st = await sr.deletionStatus("event-2026");            // st.phase === "co
 // One photo's faces only.
 await sr.deletePhoto("event-2026", "img-42");
 await sr.restorePhoto("event-2026", "img-42");
+
+// After a delete has fully completed, start the same id again, empty.
+await sr.recreateCollection("event-2026");
+```
+
+Selfie deletes are immediate and NOT restorable. They remove registered
+selfies only; photo faces stay until you call `deletePhoto`.
+
+```ts
+// One selfie, by the selfieId you registered it with.
+await sr.deleteSelfie("event-2026", "selfie-7");
+// Only one user's copy, recorded as a compliance erasure.
+await sr.deleteSelfie("event-2026", "selfie-7", { userId: "user-42", compliance: true });
+// Every selfie of one user.
+const r = await sr.deleteUserSelfies("event-2026", "user-42");
+console.log(r.deleted_selfie_ids, r.deleted_count);
+```
+
+Counts come from a fast registry. Pass `verify: true` for a live read:
+
+```ts
+(await sr.describeCollection("event-2026", { verify: true })).counts_source; // "engine"
+await sr.collectionMetrics("event-2026", { verify: true });
 ```
 
 ## Batches and webhooks
@@ -143,6 +166,17 @@ const batch = await sr.submitBatch({
 });
 const status = await sr.getBatch(batch.batch_id);          // succeeded / failed / pending
 const page = await sr.getBatchPhotos(batch.batch_id);      // per-photo results, paginated
+const many = await sr.batchStatuses([batch.batch_id]);     // up to 5,000 batches in one call
+
+// All your batches, newest first, page by page.
+let list = await sr.listBatches({ limit: 100 });
+while (list.has_more) {
+  list = await sr.listBatches({
+    limit: 100,
+    beforeCreated: list.next_before_created,
+    beforeId: list.next_before_id,
+  });
+}
 
 // In your webhook handler (raw body, not parsed JSON):
 import { verifyWebhookSignature } from "sightradar";
@@ -154,11 +188,40 @@ const ok = verifyWebhookSignature({
 });
 ```
 
+## Failed batch photos
+
+```ts
+// Photos that failed and were not charged, for one reason, across all batches.
+const failed = await sr.listFailedBatchPhotos("image_fetch_failed");
+for (const p of failed.photos) console.log(p.batch_id, p.external_id, p.image_url);
+// Next page: { afterCreated: failed.next_after_created, afterId: failed.next_after_id }
+
+// Retry photos that failed for insufficient_credits, internal_error or
+// retry_exhausted. Two steps: a free preview, then the run (billable).
+const preview = await sr.previewFailedBatchRequeue({ reasonCode: "insufficient_credits", limit: 500 });
+console.log(preview.selected, preview.estimated_credits);    // check before you run it
+const result = await sr.executeFailedBatchRequeue(preview.preview_id);
+console.log(result.requeued, await sr.batchStatuses(result.batch_ids));
+```
+
+Photos that failed with `image_fetch_failed` cannot be retried this way:
+submit them again in a new batch once your image host answers.
+
+## Failed webhook deliveries
+
+```ts
+const { dead_letters } = await sr.listWebhookDeadLetters({ limit: 50 });
+for (const d of dead_letters) console.log(d.delivery_id, d.attempts, d.last_status_code);
+await sr.replayWebhookDeadLetters(["delivery-1"]);   // these ones
+await sr.replayWebhookDeadLetters();                 // every failed delivery
+```
+
 ## Retries and idempotency
 
 Retries are off by default. Pass `maxRetries` to retry 429/502/503 with backoff.
 Only GETs and calls that carry an `idempotencyKey` are retried, so a retry can
-never double-charge you.
+never double-charge you. Deletes, the failed-photo retry and the webhook replay
+are never retried for you.
 
 ```ts
 const sr = new SightRadar({ apiKey: "frs_...", maxRetries: 3 });
@@ -170,6 +233,9 @@ await sr.index("event-2026", { url: "https://example.com/a.jpg", idempotencyKey:
 ```ts
 console.log((await sr.wallet()).balance_credits);
 console.log(await sr.usage(30));
+const daily = await sr.usageDaily({ from: "2026-11-01", to: "2026-11-30" }); // chart series
+console.log(daily.dates, daily.total_credits);
+console.log((await sr.usageStorage(90)).series);                          // storage charges per day
 ```
 
 ## Errors
