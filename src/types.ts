@@ -232,7 +232,7 @@ export interface RequeueResult {
   preview_selected: number;
   /** Can be lower than `preview_selected` when eligibility changed after the preview. */
   requeued: number;
-  /** The batches that were reopened; poll them with {@link SightRadar.batchStatuses}. */
+  /** The batches that were reopened (empty when nothing was requeued); poll them with {@link SightRadar.batchStatuses}. */
   batch_ids: string[];
   execute: true;
 }
