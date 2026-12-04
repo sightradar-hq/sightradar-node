@@ -5,31 +5,48 @@ import { errorForStatus, SightRadarError } from "./errors.js";
 import type {
   Batch,
   BatchPhotosPage,
+  BatchStatusesResult,
   Collection,
   CompareOptions,
   CompareResult,
   DeleteCollectionOptions,
   DeletePhotoOptions,
+  DeleteSelfieOptions,
+  DeleteUserSelfiesOptions,
   DeletionReceipt,
   DeletionStatus,
+  DescribeCollectionOptions,
   DetectResult,
+  FailedBatchPhotosPage,
   ImageSource,
   IndexResult,
   ClientOptions,
+  ListBatchesOptions,
   ListBatchesResult,
+  ListFailedBatchPhotosOptions,
+  ListWebhookDeadLettersResult,
   ListWebhooksResult,
+  PreviewFailedBatchRequeueOptions,
   RegisterSelfieOptions,
   RegisterWebhookOptions,
+  ReplayWebhookDeadLettersResult,
+  RequeuePreview,
+  RequeueResult,
   SearchOptions,
   SearchResult,
   SelfieResult,
+  SubjectDeletion,
   SubmitBatchOptions,
+  UsageDaily,
+  UsageDailyOptions,
+  UsageStorage,
   VerifyWebhookSignatureOptions,
   Wallet,
   Webhook,
 } from "./types.js";
 
-const VERSION = "1.1.1";
+// Keep in step with "version" in package.json (tests/client.test.mjs checks it).
+const VERSION = "1.2.0";
 const DEFAULT_BASE_URL = "https://api.sightradar.com";
 
 // Retry only on these transient statuses when maxRetries > 0.
@@ -200,8 +217,18 @@ export class SightRadar {
     return d.collections ?? [];
   }
 
-  describeCollection(collectionId: string): Promise<Collection> {
-    return this.request<Collection>(`/v1/collections/${encodeURIComponent(collectionId)}`);
+  /**
+   * Describe a collection with its photo, face and selfie counts. `verify: true`
+   * forces a live engine read of the counts instead of the gateway's count
+   * registry (`counts_source` becomes `"engine"`).
+   */
+  describeCollection(
+    collectionId: string,
+    opts: DescribeCollectionOptions = {},
+  ): Promise<Collection> {
+    return this.request<Collection>(`/v1/collections/${encodeURIComponent(collectionId)}`, {
+      query: { verify: opts.verify ? "true" : undefined },
+    });
   }
 
   /**
@@ -239,6 +266,21 @@ export class SightRadar {
   }
 
   /**
+   * Bring back a fully deleted collection as a new, empty one under the same id.
+   * Works only once the deletion has completed (`status === "deleted"`). Nothing
+   * from before the delete comes back: index the photos you still need again.
+   * Rejects (409) while the collection is active, still being deleted, was
+   * erased as compliance-class, or has earlier work still queued. For a soft
+   * delete in its grace window use {@link restoreCollection} instead. Free.
+   */
+  recreateCollection(collectionId: string): Promise<Collection> {
+    return this.request<Collection>(
+      `/v1/collections/${encodeURIComponent(collectionId)}/recreate`,
+      { method: "POST" },
+    );
+  }
+
+  /**
    * Authoritative status of an asynchronous deletion. The vectors are gone only
    * when `phase === "completed"` and `verified_zero === true`.
    */
@@ -248,10 +290,18 @@ export class SightRadar {
     );
   }
 
-  /** Live face/selfie counts straight from the engine. */
-  collectionMetrics(collectionId: string): Promise<Collection> {
+  /**
+   * Photo, face and selfie counts for one collection, from the gateway's count
+   * registry. `verify: true` forces a live engine read instead (`counts_source`
+   * becomes `"engine"`).
+   */
+  collectionMetrics(
+    collectionId: string,
+    opts: DescribeCollectionOptions = {},
+  ): Promise<Collection> {
     return this.request<Collection>(
       `/v1/collections/${encodeURIComponent(collectionId)}/metrics`,
+      { query: { verify: opts.verify ? "true" : undefined } },
     );
   }
 
@@ -281,6 +331,61 @@ export class SightRadar {
     return this.request(
       `/v1/collections/${encodeURIComponent(collectionId)}/photos/${encodeURIComponent(photoId)}/restore`,
       { method: "POST" },
+    );
+  }
+
+  /**
+   * Delete one registered selfie by the `selfieId` you registered it with.
+   *
+   * Immediate and NOT restorable: every stored version of that selfie is removed
+   * before the call resolves. An unknown or already deleted `selfieId` succeeds
+   * with an empty `deleted` list. Photo faces are not touched; use
+   * {@link deletePhoto} for those.
+   *
+   * If the same `selfieId` was registered under several users, pass `userId` to
+   * delete only that user's copy. `compliance: true` records the erasure as
+   * compliance-class in your audit trail. Free.
+   *
+   * Never retried automatically. It is safe to call again yourself after a 503:
+   * the delete converges.
+   */
+  deleteSelfie(
+    collectionId: string,
+    selfieId: string,
+    opts: DeleteSelfieOptions = {},
+  ): Promise<SubjectDeletion> {
+    const sid = subjectId(selfieId, "selfieId");
+    // An empty userId must never widen the delete to every user's copy.
+    const userId = opts.userId === undefined ? undefined : subjectId(opts.userId, "userId");
+    return this.request<SubjectDeletion>(
+      `/v1/collections/${encodeURIComponent(collectionId)}/selfies/${encodeURIComponent(sid)}`,
+      {
+        method: "DELETE",
+        query: { userId, compliance: opts.compliance ? "true" : undefined },
+      },
+    );
+  }
+
+  /**
+   * Delete every selfie registered under `userId` in the collection.
+   *
+   * Immediate and NOT restorable. An unknown `userId` succeeds with an empty
+   * `deleted` list. `deleted_selfie_ids` lists what was removed. Photo faces are
+   * not touched: there is no link between a photo face and a user, so use
+   * {@link deletePhoto} to remove a person from indexed photos. Free.
+   *
+   * Never retried automatically. It is safe to call again yourself after a 503:
+   * the delete converges.
+   */
+  deleteUserSelfies(
+    collectionId: string,
+    userId: string,
+    opts: DeleteUserSelfiesOptions = {},
+  ): Promise<SubjectDeletion> {
+    const uid = subjectId(userId, "userId");
+    return this.request<SubjectDeletion>(
+      `/v1/collections/${encodeURIComponent(collectionId)}/users/${encodeURIComponent(uid)}`,
+      { method: "DELETE", query: { compliance: opts.compliance ? "true" : undefined } },
     );
   }
 
@@ -426,6 +531,30 @@ export class SightRadar {
     return this.request("/v1/usage", { query: { days } });
   }
 
+  /**
+   * Daily spend series for charting: one `dates` axis (UTC days, oldest first)
+   * and series aligned to it (`ops`, `ops_total_credits`, `ops_total_calls`,
+   * `storage`, `total_credits`). Days with no activity are present with `0`.
+   *
+   * The window is the last `days` days (default 30, max 365), or a custom range
+   * when both `from` (inclusive) and `to` (exclusive) are given, as `YYYY-MM-DD`
+   * or RFC 3339. A bare `to` date includes that whole day. Free.
+   */
+  usageDaily(opts: UsageDailyOptions = {}): Promise<UsageDaily> {
+    return this.request<UsageDaily>("/v1/usage/daily", {
+      query: { days: opts.days, from: opts.from, to: opts.to },
+    });
+  }
+
+  /**
+   * Daily face-vector storage charges, newest first, over the last `days` days
+   * (default 90, max 365). `credits` is what was debited, `credits_owed` the
+   * full charge, and `dry_run` marks a projection that was never billed. Free.
+   */
+  usageStorage(days?: number): Promise<UsageStorage> {
+    return this.request<UsageStorage>("/v1/usage/storage", { query: { days } });
+  }
+
   // -- batch ----------------------------------------------------------------
 
   /**
@@ -452,9 +581,114 @@ export class SightRadar {
     return this.request<Batch>(`/v1/batches/${encodeURIComponent(batchId)}`);
   }
 
-  /** List recent batches (newest first, max 100 per call). */
-  listBatches(opts: { limit?: number } = {}): Promise<ListBatchesResult> {
-    return this.request<ListBatchesResult>("/v1/batches", { query: { limit: opts.limit } });
+  /**
+   * List recent batches (newest first, max 100 per call). While `has_more` is
+   * true, pass `next_before_created` and `next_before_id` back as `beforeCreated`
+   * and `beforeId` (always both, exactly as returned) to get the next page.
+   */
+  listBatches(opts: ListBatchesOptions = {}): Promise<ListBatchesResult> {
+    return this.request<ListBatchesResult>("/v1/batches", {
+      query: {
+        limit: opts.limit,
+        before_created: opts.beforeCreated,
+        before_id: opts.beforeId,
+      },
+    });
+  }
+
+  /**
+   * Status and per-status counts for up to 5,000 batches in one call. Batches
+   * you do not own, and ids that do not exist, are left out. The order follows
+   * `batchIds`. Useful for polling the batches reopened by
+   * {@link executeFailedBatchRequeue}. Free.
+   *
+   * An empty `batchIds` resolves with `{ batches: [] }` without a request, so
+   * the `batch_ids` of a retry that requeued nothing can be passed straight in.
+   */
+  batchStatuses(batchIds: string[]): Promise<BatchStatusesResult> {
+    if (!Array.isArray(batchIds)) {
+      throw new SightRadarError("batchStatuses needs an array of batch ids");
+    }
+    if (batchIds.length === 0) return Promise.resolve({ batches: [] });
+    return this.request<BatchStatusesResult>("/v1/batches/statuses", {
+      method: "POST",
+      jsonBody: { batch_ids: batchIds },
+    });
+  }
+
+  /**
+   * Batch photos that ended `failed` and were not charged, across all batches,
+   * for one `reasonCode` (for example `"image_fetch_failed"`). Rows come oldest
+   * first, up to 1,000 per page (default 500). While `has_more` is true, pass
+   * `next_after_created` and `next_after_id` back as `afterCreated` and `afterId`
+   * (always both, exactly as returned). Read-only and free.
+   */
+  listFailedBatchPhotos(
+    reasonCode: string,
+    opts: ListFailedBatchPhotosOptions = {},
+  ): Promise<FailedBatchPhotosPage> {
+    if (!reasonCode) {
+      throw new SightRadarError("listFailedBatchPhotos requires a reasonCode");
+    }
+    return this.request<FailedBatchPhotosPage>("/v1/batches/failed", {
+      query: {
+        reason_code: reasonCode,
+        created_after: opts.createdAfter,
+        created_before: opts.createdBefore,
+        limit: opts.limit,
+        after_created: opts.afterCreated,
+        after_id: opts.afterId,
+      },
+    });
+  }
+
+  /**
+   * Step 1 of retrying failed batch photos: preview what would be retried.
+   *
+   * `reasonCode` must be `insufficient_credits`, `internal_error` or
+   * `retry_exhausted`. Photos that failed with `image_fetch_failed` are not
+   * retryable here: submit them again in a new batch.
+   *
+   * Nothing is retried, reserved or charged by a preview. It returns how many
+   * photos were `selected`, the `estimated_credits` and a `preview_id` that is
+   * valid for ten minutes and usable once. Pass it to
+   * {@link executeFailedBatchRequeue} to run the retry.
+   */
+  previewFailedBatchRequeue(opts: PreviewFailedBatchRequeueOptions): Promise<RequeuePreview> {
+    if (!opts || !opts.reasonCode) {
+      throw new SightRadarError("previewFailedBatchRequeue requires a reasonCode");
+    }
+    const payload: Record<string, unknown> = { reason_code: opts.reasonCode, execute: false };
+    if (opts.limit !== undefined) payload.limit = opts.limit;
+    if (opts.createdAfter !== undefined) payload.created_after = opts.createdAfter;
+    if (opts.createdBefore !== undefined) payload.created_before = opts.createdBefore;
+    if (opts.staggerSeconds !== undefined) payload.stagger_seconds = opts.staggerSeconds;
+    return this.request<RequeuePreview>("/v1/batches/failed/requeue", {
+      method: "POST",
+      jsonBody: payload,
+    });
+  }
+
+  /**
+   * Step 2: run the retry described by a preview. Billable: retried photos are
+   * charged when they are processed. Fewer photos than the preview selected may
+   * be requeued if some stopped being eligible, down to none (`requeued: 0` with
+   * an empty `batch_ids`). That is still a successful, used-up execute.
+   * `batch_ids` lists the batches that were reopened; poll them with
+   * {@link batchStatuses}.
+   *
+   * A preview can be executed once. This call is never retried automatically:
+   * after an error, check {@link batchStatuses} or make a new preview before
+   * trying again. A second execute of the same preview rejects (409).
+   */
+  executeFailedBatchRequeue(previewId: string): Promise<RequeueResult> {
+    if (!previewId) {
+      throw new SightRadarError("executeFailedBatchRequeue needs the preview_id from a preview");
+    }
+    return this.request<RequeueResult>("/v1/batches/failed/requeue", {
+      method: "POST",
+      jsonBody: { preview_id: previewId, execute: true },
+    });
   }
 
   /**
@@ -496,6 +730,46 @@ export class SightRadar {
       method: "DELETE",
     });
   }
+
+  /**
+   * Webhook deliveries that used up their retry budget. Metadata only (never
+   * payloads or signing secrets), up to `limit` entries (default 50, max 200).
+   * Fix your endpoint, then send them again with {@link replayWebhookDeadLetters}.
+   */
+  listWebhookDeadLetters(opts: { limit?: number } = {}): Promise<ListWebhookDeadLettersResult> {
+    return this.request<ListWebhookDeadLettersResult>("/v1/webhooks/dead-letters", {
+      query: { limit: opts.limit },
+    });
+  }
+
+  /**
+   * Queue dead-lettered webhook deliveries to be sent again. Pass `deliveryIds`
+   * to replay only those deliveries. Called with no argument it replays EVERY
+   * dead-lettered delivery of your account. An empty array replays nothing.
+   * Each delivery keeps its idempotency key, so a handler that already
+   * processed it can skip the duplicate. Resolves with how many were requeued.
+   */
+  replayWebhookDeadLetters(deliveryIds?: string[]): Promise<ReplayWebhookDeadLettersResult> {
+    return this.request<ReplayWebhookDeadLettersResult>("/v1/webhooks/dead-letters/replay", {
+      method: "POST",
+      jsonBody: deliveryIds === undefined ? {} : { delivery_ids: deliveryIds },
+    });
+  }
+}
+
+/**
+ * Check a selfie or user id before it goes into a delete request. The API
+ * answers an empty id, "." and ".." with a 400. Failing here, before any
+ * request, keeps a dot segment from being collapsed into a different route by
+ * URL normalisation, and keeps an empty userId from widening a delete.
+ */
+function subjectId(value: string, name: string): string {
+  const v = value === undefined || value === null ? "" : String(value);
+  const t = v.trim();
+  if (t === "" || t === "." || t === "..") {
+    throw new SightRadarError(`${name} must be a non-empty id other than '.' or '..'`);
+  }
+  return v;
 }
 
 function imageBody(src: ImageSource): Record<string, unknown> {
