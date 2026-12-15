@@ -21,6 +21,7 @@ export {
   NotFoundError,
   RateLimitError,
 } from "./errors.js";
+export type { ErrorDetails } from "./errors.js";
 export type {
   Collection,
   Match,
@@ -39,6 +40,7 @@ export type {
   DeletePhotoOptions,
   DeletionReceipt,
   DeletionStatus,
+  RestorePhotoResult,
   BatchOp,
   BatchPhotoInput,
   SubmitBatchOptions,

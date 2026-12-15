@@ -4,7 +4,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { SightRadar, SightRadarError, verifyWebhookSignature } from "../dist/index.js";
+import {
+  SightRadar,
+  SightRadarError,
+  AuthenticationError,
+  InsufficientCreditsError,
+  NotFoundError,
+  verifyWebhookSignature,
+} from "../dist/index.js";
 
 function capture(payload, status = 200) {
   const seen = {};
@@ -466,4 +473,91 @@ test("new mutating calls are never retried; new reads are", async () => {
     await fn();
     assert.equal(calls, 2);
   }
+});
+
+test("errors keep the gateway's error_code and docs_url", async () => {
+  capture({
+    error: "insufficient credits",
+    error_code: "insufficient_credits",
+    error_detail: {
+      code: "insufficient_credits",
+      message: "insufficient credits",
+      docs_url: "https://sightradar.com/docs/errors#insufficient_credits",
+    },
+  }, 402);
+  const err = await sr.wallet().catch((e) => e);
+  assert.ok(err instanceof InsufficientCreditsError);
+  assert.equal(err.message, "insufficient credits");
+  assert.equal(err.statusCode, 402);
+  assert.equal(err.errorCode, "insufficient_credits");
+  assert.equal(err.docsUrl, "https://sightradar.com/docs/errors#insufficient_credits");
+});
+
+test("error code falls back to error_detail.code, then top-level code", async () => {
+  capture({ error: "x", error_detail: { code: "engine_unavailable" } }, 502);
+  let err = await sr.wallet().catch((e) => e);
+  assert.equal(err.errorCode, "engine_unavailable");
+  assert.equal(err.docsUrl, undefined);
+
+  capture({ error: "collection has photos", code: "confirmation_required" }, 409);
+  err = await sr.deleteCollection("c").catch((e) => e);
+  assert.ok(err instanceof SightRadarError);
+  assert.equal(err.statusCode, 409);
+  assert.equal(err.errorCode, "confirmation_required");
+
+  // error_code wins over the others when they disagree.
+  capture({ error: "x", error_code: "a", error_detail: { code: "b" }, code: "c" }, 400);
+  err = await sr.wallet().catch((e) => e);
+  assert.equal(err.errorCode, "a");
+});
+
+test("errors without a code leave errorCode undefined", async () => {
+  capture({ error: "invalid api key" }, 401);
+  let err = await sr.wallet().catch((e) => e);
+  assert.ok(err instanceof AuthenticationError);
+  assert.equal(err.message, "invalid api key");
+  assert.equal(err.errorCode, undefined);
+  assert.equal(err.docsUrl, undefined);
+
+  globalThis.fetch = async () => new Response("<html>bad gateway</html>", { status: 502 });
+  err = await sr.wallet().catch((e) => e);
+  assert.equal(err.statusCode, 502);
+  assert.equal(err.message, "<html>bad gateway</html>");
+  assert.equal(err.errorCode, undefined);
+});
+
+test("restorePhoto returns found and restored_faces on success", async () => {
+  const seen = capture({ restored: true, collection_id: "c", photo_id: "p1", found: true, restored_faces: 3 });
+  const r = await sr.restorePhoto("c", "p1");
+  assert.equal(seen.method + " " + seen.path, "POST /v1/collections/c/photos/p1/restore");
+  assert.equal(r.restored, true);
+  assert.equal(r.found, true);
+  assert.equal(r.restored_faces, 3);
+});
+
+test("restorePhoto with nothing to restore rejects with NotFoundError photo_not_found", async () => {
+  capture({
+    error: "nothing to restore for this photo",
+    error_code: "photo_not_found",
+    error_detail: {
+      code: "photo_not_found",
+      message: "nothing to restore for this photo",
+      docs_url: "https://sightradar.com/docs/errors#photo_not_found",
+    },
+    found: false,
+    collection_id: "c",
+    photo_id: "p1",
+  }, 404);
+  const err = await sr.restorePhoto("c", "p1").catch((e) => e);
+  assert.ok(err instanceof NotFoundError);
+  assert.equal(err.statusCode, 404);
+  assert.equal(err.errorCode, "photo_not_found");
+  assert.equal(err.docsUrl, "https://sightradar.com/docs/errors#photo_not_found");
+
+  // A missing collection is also a 404, told apart by the code.
+  capture({ error: "collection not found" }, 404);
+  const missing = await sr.restorePhoto("c", "p1").catch((e) => e);
+  assert.ok(missing instanceof NotFoundError);
+  assert.equal(missing.message, "collection not found");
+  assert.notEqual(missing.errorCode, "photo_not_found");
 });
