@@ -1,7 +1,8 @@
 // The SightRadar API client. Uses the global `fetch` (Node >=18, Deno, browsers),
 // so there are no runtime dependencies.
 
-import { errorForStatus, SightRadarError } from "./errors.js";
+import { errorDetailsFromBody, errorForStatus, SightRadarError } from "./errors.js";
+import type { ErrorDetails } from "./errors.js";
 import type {
   Batch,
   BatchPhotosPage,
@@ -32,6 +33,7 @@ import type {
   ReplayWebhookDeadLettersResult,
   RequeuePreview,
   RequeueResult,
+  RestorePhotoResult,
   SearchOptions,
   SearchResult,
   SelfieResult,
@@ -156,15 +158,17 @@ export class SightRadar {
       const text = await res.text();
       if (!res.ok) {
         let message = `request failed (${res.status})`;
+        let details: ErrorDetails = {};
         try {
           const parsed = JSON.parse(text);
           if (parsed && typeof parsed === "object" && "error" in parsed) {
             message = String((parsed as { error: unknown }).error);
           }
+          details = errorDetailsFromBody(parsed);
         } catch {
           if (text) message = text.slice(0, 300);
         }
-        throw errorForStatus(res.status, message);
+        throw errorForStatus(res.status, message, details);
       }
 
       if (!text) return {} as T;
@@ -323,11 +327,22 @@ export class SightRadar {
     );
   }
 
-  /** Undo a soft photo delete while its vectors still exist. */
-  restorePhoto(
-    collectionId: string,
-    photoId: string,
-  ): Promise<{ restored?: boolean; collection_id?: string; photo_id?: string }> {
+  /**
+   * Undo a soft photo delete while its vectors still exist (inside the grace
+   * window). An immediate delete cannot be undone; re-index the photo instead.
+   *
+   * Success answers 200 with `restored: true`, `found: true` and
+   * `restored_faces`, the number of faces searchable again.
+   *
+   * Rejects with {@link NotFoundError} (404) when:
+   * - there is nothing to restore for this photo: the id was never indexed in
+   *   the collection, it was already restored, or the grace-window purge
+   *   removed its faces. `errorCode` is `"photo_not_found"`. Repeating a
+   *   successful restore therefore rejects this way.
+   * - the collection does not exist or is not active. `errorCode` is not
+   *   `"photo_not_found"` here, so check it to tell the two apart.
+   */
+  restorePhoto(collectionId: string, photoId: string): Promise<RestorePhotoResult> {
     return this.request(
       `/v1/collections/${encodeURIComponent(collectionId)}/photos/${encodeURIComponent(photoId)}/restore`,
       { method: "POST" },

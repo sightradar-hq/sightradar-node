@@ -126,10 +126,26 @@ const st = await sr.deletionStatus("event-2026");            // st.phase === "co
 
 // One photo's faces only.
 await sr.deletePhoto("event-2026", "img-42");
-await sr.restorePhoto("event-2026", "img-42");
+const restored = await sr.restorePhoto("event-2026", "img-42"); // restored.restored_faces: faces back in search
 
 // After a delete has fully completed, start the same id again, empty.
 await sr.recreateCollection("event-2026");
+```
+
+`restorePhoto` rejects with `NotFoundError` when there is nothing to restore:
+the photo id was never indexed in the collection, it was already restored, or
+the grace-window purge removed its faces. Its `errorCode` is `photo_not_found`,
+so repeating a successful restore rejects this way. A missing or inactive
+collection is also a 404, without that code:
+
+```ts
+try {
+  await sr.restorePhoto("event-2026", "img-42");
+} catch (e) {
+  if (e instanceof NotFoundError && e.errorCode === "photo_not_found") {
+    // nothing to restore for this photo
+  } else throw e;
+}
 ```
 
 Selfie deletes are immediate and NOT restorable. They remove registered
@@ -151,6 +167,7 @@ Counts come from a fast registry. Pass `verify: true` for a live read:
 (await sr.describeCollection("event-2026", { verify: true })).counts_source; // "engine"
 await sr.collectionMetrics("event-2026", { verify: true });
 ```
+
 
 ## Batches and webhooks
 
@@ -254,6 +271,13 @@ try {
 
 Error classes: `SightRadarError` (base), `AuthenticationError` (401),
 `InsufficientCreditsError` (402), `NotFoundError` (404), `RateLimitError` (429).
+
+Every error also has `errorCode`, the gateway's stable code (for example
+`insufficient_credits` or `photo_not_found`), and `docsUrl`, a link to that
+code on [sightradar.com/docs/errors](https://sightradar.com/docs/errors). Branch
+on `errorCode` rather than `message`, which may change. Both are `undefined`
+when the response carried no code (some errors don't yet) and for network
+failures, so fall back to `statusCode`.
 
 ## Image inputs
 
