@@ -46,11 +46,12 @@ import type {
 } from "./types.js";
 
 // Keep in step with "version" in package.json (tests/client.test.mjs checks it).
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const DEFAULT_BASE_URL = "https://api.sightradar.com";
 
-// Retry only on these transient statuses when maxRetries > 0.
-const RETRYABLE_STATUS = new Set([429, 502, 503]);
+// Retry only on these transient statuses when maxRetries > 0. A 504 is an
+// engine timeout the API refunds, so a retry with the same key is charged once.
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 interface RequestOptions {
   method?: string;
@@ -111,31 +112,47 @@ export class SightRadar {
     } else if (opts.body !== undefined) {
       body = opts.body;
     }
-    if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+    // A blank key would reach the API as an empty header, which it treats as
+    // "no key": never let one turn on retries.
+    const idempotencyKey = cleanKey(opts.idempotencyKey);
+    if (idempotencyKey !== undefined) headers["Idempotency-Key"] = idempotencyKey;
 
     const method = opts.method ?? "GET";
     // Only retry when it's SAFE: a GET (idempotent by definition) or a mutating
     // call that carries an Idempotency-Key (so a retry can't double-charge).
-    // A FormData body can't be replayed across attempts reliably, so never
-    // retry multipart uploads.
+    // A FormData body is rebuilt from its Blob parts by fetch on every attempt,
+    // so a keyed multipart upload is retried like any other keyed call.
     const retryable =
-      this.maxRetries > 0 &&
-      !(body instanceof FormData) &&
-      (method === "GET" || Boolean(opts.idempotencyKey));
+      this.maxRetries > 0 && (method === "GET" || idempotencyKey !== undefined);
     const maxAttempts = retryable ? this.maxRetries + 1 : 1;
 
     let lastErr: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const controller = new AbortController();
+      // The timeout covers the whole exchange: headers AND body.
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       let res: Response;
+      let text: string;
       try {
         res = await fetch(url, { method, headers, body, signal: controller.signal });
+        // Transient status → back off and retry (honouring Retry-After) if we can.
+        if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts) {
+          clearTimeout(timer);
+          // Release the abandoned response's stream/connection before waiting.
+          await res.body?.cancel().catch(() => undefined);
+          await sleep(withJitter(retryAfterMs(res)) ?? backoffMs(attempt));
+          continue;
+        }
+        text = await res.text();
       } catch (e) {
-        lastErr = new SightRadarError(
-          `request failed: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        // fetch rejected, or the body read failed or timed out.
         clearTimeout(timer);
+        const why = controller.signal.aborted
+          ? `timed out after ${this.timeoutMs} ms`
+          : e instanceof Error
+            ? e.message
+            : String(e);
+        lastErr = new SightRadarError(`request failed: ${why}`);
         if (attempt < maxAttempts) {
           await sleep(backoffMs(attempt));
           continue;
@@ -145,26 +162,33 @@ export class SightRadar {
         clearTimeout(timer);
       }
 
-      // Transient status → back off and retry (honouring Retry-After) if we can.
-      if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts) {
-        // Release the abandoned response's stream/connection before waiting.
-        await res.body?.cancel().catch(() => undefined);
-        await sleep(retryAfterMs(res) ?? backoffMs(attempt));
-        continue;
-      }
-
-      const text = await res.text();
       if (!res.ok) {
         let message = `request failed (${res.status})`;
+        let code: string | undefined;
+        let parsedBody: unknown;
         try {
-          const parsed = JSON.parse(text);
-          if (parsed && typeof parsed === "object" && "error" in parsed) {
-            message = String((parsed as { error: unknown }).error);
-          }
+          parsedBody = JSON.parse(text);
         } catch {
           if (text) message = text.slice(0, 300);
         }
-        throw errorForStatus(res.status, message);
+        if (parsedBody && typeof parsedBody === "object") {
+          const b = parsedBody as Record<string, unknown>;
+          for (const k of ["error", "detail", "message"]) {
+            if (b[k]) {
+              message = typeof b[k] === "string" ? (b[k] as string) : JSON.stringify(b[k]);
+              break;
+            }
+          }
+          const detail = b.error_detail as Record<string, unknown> | undefined;
+          const c = b.error_code ?? (detail && typeof detail === "object" ? detail.code : undefined);
+          if (c) code = String(c);
+        }
+        const ra = retryAfterMs(res);
+        throw errorForStatus(res.status, message, {
+          code,
+          retryAfter: ra === null ? undefined : ra / 1000,
+          body: parsedBody,
+        });
       }
 
       if (!text) return {} as T;
@@ -394,15 +418,27 @@ export class SightRadar {
   /**
    * Detect, embed, and store every face in a photo. Pass `idempotencyKey` so a
    * retried call is never charged twice.
+   *
+   * `photoId` is the id you later delete or restore the photo by. For a `file`
+   * it defaults to the first 32 hex characters of the file's SHA-256, so the
+   * same file always gets the same id. For a `url` or `gcsKey`, pass your own
+   * `photoId`. An id must not contain "/" (the API cannot address it later).
    */
   index(collectionId: string, src: ImageSource): Promise<IndexResult> {
     const path = `/v1/collections/${encodeURIComponent(collectionId)}/index`;
+    checkNewId(src.photoId, "photoId");
     if (src.file) {
-      return this.request<IndexResult>(path, {
-        method: "POST",
-        body: this.multipart(src.file, src.filename, { photoId: src.photoId }),
-        idempotencyKey: src.idempotencyKey,
-      });
+      const file = src.file;
+      return (async () => {
+        const bytes = await fileBytes(file);
+        return this.request<IndexResult>(path, {
+          method: "POST",
+          body: this.multipart(file, src.filename, {
+            photoId: src.photoId ?? contentId(bytes),
+          }),
+          idempotencyKey: src.idempotencyKey,
+        });
+      })();
     }
     return this.request<IndexResult>(path, {
       method: "POST",
@@ -422,6 +458,7 @@ export class SightRadar {
             threshold: opts.threshold,
             limit: opts.limit,
           }),
+          idempotencyKey: opts.idempotencyKey,
         }),
       );
     }
@@ -433,14 +470,19 @@ export class SightRadar {
     if (opts.threshold !== undefined) payload.threshold = opts.threshold;
     if (opts.limit !== undefined) payload.limit = opts.limit;
     return normalizeSearch(
-      await this.request<SearchResult>(path, { method: "POST", jsonBody: payload }),
+      await this.request<SearchResult>(path, {
+        method: "POST",
+        jsonBody: payload,
+        idempotencyKey: opts.idempotencyKey,
+      }),
     );
   }
 
   /**
    * Search using a previously-stored selfie `point_id`. The engine reads the id
    * from the `pointId` field; it must be a UUID or unsigned integer as returned
-   * by {@link registerSelfie} / {@link index}.
+   * by {@link registerSelfie}. Only selfie point ids work today: a `point_id`
+   * from {@link index} returns no matches with `reason: "point_not_found"`.
    */
   async searchById(
     collectionId: string,
@@ -460,23 +502,33 @@ export class SightRadar {
 
   /**
    * Register a single-face selfie you can later search by `point_id`.
-   * `userId` is REQUIRED by the API (the Rekognition `UserId` analog);
-   * `selfieId` is optional and defaults to a content hash. Billable.
+   * `userId` is REQUIRED by the API (the Rekognition `UserId` analog).
+   * `selfieId` is optional: for a `file` it defaults to the first 32 hex
+   * characters of the file's SHA-256 (the id the engine would pick), sent
+   * explicitly so a retry with the same `idempotencyKey` is recognised as the
+   * same selfie. For a `url` or `gcsKey`, pass your own `selfieId` if you may
+   * retry. Ids must not contain "/". Billable.
    */
   registerSelfie(collectionId: string, opts: RegisterSelfieOptions): Promise<SelfieResult> {
     if (!opts.userId) {
       throw new SightRadarError("registerSelfie requires a non-empty userId");
     }
+    checkNewId(opts.userId, "userId");
+    checkNewId(opts.selfieId, "selfieId");
     const path = `/v1/collections/${encodeURIComponent(collectionId)}/selfies`;
     if (opts.file) {
-      return this.request<SelfieResult>(path, {
-        method: "POST",
-        body: this.multipart(opts.file, opts.filename, {
-          userId: opts.userId,
-          selfieId: opts.selfieId,
-        }),
-        idempotencyKey: opts.idempotencyKey,
-      });
+      const file = opts.file;
+      return (async () => {
+        const bytes = await fileBytes(file);
+        return this.request<SelfieResult>(path, {
+          method: "POST",
+          body: this.multipart(file, opts.filename, {
+            userId: opts.userId,
+            selfieId: opts.selfieId ?? contentId(bytes),
+          }),
+          idempotencyKey: opts.idempotencyKey,
+        });
+      })();
     }
     const payload = imageBody({ url: opts.url, gcsKey: opts.gcsKey });
     payload.userId = opts.userId;
@@ -496,11 +548,13 @@ export class SightRadar {
       return this.request<DetectResult>("/v1/detect", {
         method: "POST",
         body: this.multipart(src.file, src.filename, {}),
+        idempotencyKey: src.idempotencyKey,
       });
     }
     return this.request<DetectResult>("/v1/detect", {
       method: "POST",
       jsonBody: imageBody(src),
+      idempotencyKey: src.idempotencyKey,
     });
   }
 
@@ -770,6 +824,48 @@ function subjectId(value: string, name: string): string {
     throw new SightRadarError(`${name} must be a non-empty id other than '.' or '..'`);
   }
   return v;
+}
+
+/** A trimmed idempotency key, or undefined when it is missing or blank. */
+function cleanKey(key: string | undefined): string | undefined {
+  if (key === undefined || key === null) return undefined;
+  const k = String(key).trim();
+  return k === "" ? undefined : k;
+}
+
+/**
+ * Refuse a new photo, selfie or user id the API could not delete later: an id
+ * with "/" is accepted at upload, but every per-id delete and restore route
+ * answers 400 for it.
+ */
+function checkNewId(value: string | undefined, name: string): void {
+  if (value !== undefined && value !== null && String(value).includes("/")) {
+    throw new SightRadarError(
+      `${name} must not contain '/': the API cannot delete or restore a record by such an id`,
+    );
+  }
+}
+
+/** Read an upload into bytes (the bytes are then both hashed and sent). */
+async function fileBytes(file: NonNullable<ImageSource["file"]>): Promise<Uint8Array> {
+  if (file instanceof Uint8Array) return file;
+  if (file instanceof ArrayBuffer) return new Uint8Array(file);
+  return new Uint8Array(await (file as Blob).arrayBuffer());
+}
+
+/** The default photo or selfie id for uploaded bytes: the first 32 hex
+ * characters of their SHA-256, the same rule the engine uses. */
+function contentId(bytes: Uint8Array): string {
+  let hex = "";
+  for (const byte of sha256(bytes)) hex += byte.toString(16).padStart(2, "0");
+  return hex.slice(0, 32);
+}
+
+/** Add up to 25% jitter to a server-given delay, so clients refused together
+ * do not all come back together. */
+function withJitter(ms: number | null): number | null {
+  if (ms === null) return null;
+  return ms + Math.floor(Math.random() * Math.max(ms, 100) * 0.25);
 }
 
 function imageBody(src: ImageSource): Record<string, unknown> {

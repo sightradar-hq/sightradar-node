@@ -21,6 +21,7 @@ export {
   NotFoundError,
   RateLimitError,
 } from "./errors.js";
+export type { SightRadarErrorDetail } from "./errors.js";
 export type {
   Collection,
   Match,

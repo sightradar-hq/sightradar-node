@@ -10,7 +10,7 @@
 <h1 align="center">SightRadar — Face Recognition API for Node.js & TypeScript</h1>
 
 <p align="center">
-  <strong>A high-accuracy face recognition API and a drop-in AWS Rekognition alternative.</strong><br>
+  <strong>A high-accuracy face recognition API and an AWS Rekognition alternative.</strong><br>
   Official Node.js / TypeScript client for the <a href="https://sightradar.com">SightRadar</a> facial recognition API — face detection, 1:1 verification, and 1:N face search with zero runtime dependencies.
 </p>
 
@@ -32,7 +32,7 @@ If you are looking for an **AWS Rekognition alternative** with **high-accuracy f
 
 - 🎯 **High-accuracy facial recognition** — state-of-the-art embeddings with quality gating for reliable matches
 - ⚡ **Fast face search** — index millions of faces and search a collection with a single selfie
-- 🔁 **Drop-in AWS Rekognition alternative** — familiar `index` / `search` / `detect` / `compare` operations
+- 🔁 **AWS Rekognition alternative** — familiar `index` / `search` / `detect` / `compare` operations
 - 🟦 **First-class TypeScript** — typed inputs and responses, works in Node, Deno, Bun, and the browser
 - 💸 **Transparent, usage-based pricing** — pay per call, no minimums ([see pricing](https://sightradar.com/pricing))
 
@@ -40,7 +40,7 @@ If you are looking for an **AWS Rekognition alternative** with **high-accuracy f
 
 ## SightRadar vs. AWS Rekognition
 
-Already wrote code against **AWS Rekognition**? SightRadar mirrors the operations you know — `IndexFaces`, `SearchFacesByImage`, `DetectFaces`, `CompareFaces` — so migrating is mostly a find-and-replace, not a rewrite. See the [migration guide](https://sightradar.com/migrate).
+Already wrote code against **AWS Rekognition**? SightRadar offers the operations you know — `IndexFaces`, `SearchFacesByImage`, `DetectFaces`, `CompareFaces` — through its own REST API, so moving means switching each call to this SDK. It does not speak the AWS protocol: pointing the AWS SDK at a new endpoint does not work (Python boto3 code can use the separate [Rekognition shim](https://pypi.org/project/sightradar-rekognition-shim/)). See the [migration guide](https://sightradar.com/migrate).
 
 | | SightRadar | AWS Rekognition |
 |---|---|---|
@@ -76,8 +76,10 @@ const sr = new SightRadar({ apiKey: "frs_..." }); // or new SightRadar() with th
 // 1. Create a collection to hold faces.
 await sr.createCollection("event-2026");
 
-// 2. Index faces from photos (URL, GCS key, or an uploaded file).
-await sr.index("event-2026", { url: "https://example.com/group.jpg" });
+// 2. Index faces from photos (URL, GCS key, or an uploaded file). Give each
+//    photo your own photoId: it is the id you delete it by later. (For a file
+//    the default is a hash of its bytes; ids must not contain "/".)
+await sr.index("event-2026", { url: "https://example.com/group.jpg", photoId: "img-41" });
 await sr.index("event-2026", { file: buffer, filename: "photo.jpg", photoId: "img-42" });
 
 // 3. Search the collection with one selfie.
@@ -103,14 +105,19 @@ console.log(cmp.match, cmp.similarity);
 ## Selfies and search by id
 
 Register one selfie per person, then search with the returned `point_id`
-instead of re-uploading an image (cheaper: the search-by-id tier).
+instead of re-uploading an image (cheaper: the search-by-id tier). Search by
+id works with selfie point ids only, not with the point ids `index` returns.
 
 ```ts
 const reg = await sr.registerSelfie("event-2026", {
   userId: "user-42",                   // required
   url: "https://example.com/selfie.jpg",
 });
-const hits = await sr.searchById("event-2026", reg.point_id!, { limit: 20 });
+if (reg.face_found && reg.point_id) {
+  const hits = await sr.searchById("event-2026", reg.point_id, { limit: 20 });
+} else {
+  console.log("no usable face:", reg.reason);
+}
 ```
 
 ## Deleting (soft by default, restorable)
@@ -120,16 +127,19 @@ const hits = await sr.searchById("event-2026", reg.point_id!, { limit: 20 });
 const receipt = await sr.deleteCollection("event-2026");     // receipt.restorable === true
 await sr.restoreCollection("event-2026");
 
-// Immediate / compliance (GDPR / BIPA) erasure — NOT restorable.
-await sr.deleteCollection("event-2026", { compliance: true });
-const st = await sr.deletionStatus("event-2026");            // st.phase === "completed" && st.verified_zero
-
 // One photo's faces only.
 await sr.deletePhoto("event-2026", "img-42");
 await sr.restorePhoto("event-2026", "img-42");
 
-// After a delete has fully completed, start the same id again, empty.
-await sr.recreateCollection("event-2026");
+// Immediate erasure — NOT restorable. Once it has fully completed, the same
+// id can be started again, empty.
+await sr.deleteCollection("event-2026", { immediate: true });
+const st = await sr.deletionStatus("event-2026");            // st.phase === "completed" && st.verified_zero
+await sr.recreateCollection("event-2026");                   // after it completed
+
+// Compliance (GDPR / BIPA) erasure — NOT restorable, audited. A collection
+// erased this way cannot be recreated under the same id.
+await sr.deleteCollection("old-event", { compliance: true });
 ```
 
 Selfie deletes are immediate and NOT restorable. They remove registered
@@ -145,10 +155,12 @@ const r = await sr.deleteUserSelfies("event-2026", "user-42");
 console.log(r.deleted_selfie_ids, r.deleted_count);
 ```
 
-Counts come from a fast registry. Pass `verify: true` for a live read:
+Counts come from a fast registry. Pass `verify: true` for a live read. If the
+live read fails, `describeCollection` still answers with the registry counts,
+so check `counts_source` (`collectionMetrics` rejects instead):
 
 ```ts
-(await sr.describeCollection("event-2026", { verify: true })).counts_source; // "engine"
+(await sr.describeCollection("event-2026", { verify: true })).counts_source; // "engine" when live
 await sr.collectionMetrics("event-2026", { verify: true });
 ```
 
@@ -218,10 +230,14 @@ await sr.replayWebhookDeadLetters();                 // every failed delivery
 
 ## Retries and idempotency
 
-Retries are off by default. Pass `maxRetries` to retry 429/502/503 with backoff.
-Only GETs and calls that carry an `idempotencyKey` are retried, so a retry can
-never double-charge you. Deletes, the failed-photo retry and the webhook replay
-are never retried for you.
+Retries are off by default. Pass `maxRetries` to retry 429/502/503/504,
+timeouts and dropped connections with backoff (honouring `Retry-After`). Only
+GETs and calls that carry a non-blank `idempotencyKey` are retried (file
+uploads included), so a retry is never charged twice. A keyed call that timed
+out may already have run; its retry is answered from the key (a selfie replay
+returns the stored result, other calls may answer 409). `timeoutMs` covers the
+whole response, body included. Deletes, the failed-photo retry and the webhook
+replay are never retried for you.
 
 ```ts
 const sr = new SightRadar({ apiKey: "frs_...", maxRetries: 3 });
@@ -254,6 +270,10 @@ try {
 
 Error classes: `SightRadarError` (base), `AuthenticationError` (401),
 `InsufficientCreditsError` (402), `NotFoundError` (404), `RateLimitError` (429).
+Every error also carries `code` (the API's `error_code`, for example
+`"index_in_progress"`, worth retrying after `retryAfter` seconds, versus
+`"already_indexed"`, which is final), `retryAfter` and `body`. Timeouts and
+dropped connections reject with `SightRadarError` and no `statusCode`.
 
 ## Image inputs
 

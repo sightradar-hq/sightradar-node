@@ -324,9 +324,17 @@ export interface ImageSource {
   file?: Blob | Buffer | Uint8Array | ArrayBuffer;
   /** Optional filename for an uploaded file. */
   filename?: string;
-  /** Optional per-image key. */
+  /**
+   * The id you delete or restore this photo by (index only). For a `file` it
+   * defaults to the first 32 hex characters of the file's SHA-256. Must not
+   * contain "/".
+   */
   photoId?: string;
-  /** Sent as Idempotency-Key so a retried billable call is never charged twice. */
+  /**
+   * Sent as Idempotency-Key so a retried billable call is never charged twice.
+   * A blank key is ignored. With `maxRetries`, a keyed call is retried after a
+   * 429/502/503/504, a timeout or a dropped connection.
+   */
   idempotencyKey?: string;
 }
 
@@ -334,7 +342,10 @@ export interface ImageSource {
 export interface RegisterSelfieOptions {
   /** REQUIRED by the API — the person this selfie belongs to (Rekognition `UserId`). */
   userId: string;
-  /** Optional; defaults to a content hash of the image. */
+  /**
+   * Optional. For a `file` it defaults to the first 32 hex characters of the
+   * file's SHA-256 (sent explicitly). Must not contain "/".
+   */
   selfieId?: string;
   url?: string;
   gcsKey?: string;

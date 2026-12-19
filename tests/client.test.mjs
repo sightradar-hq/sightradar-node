@@ -3,7 +3,7 @@
 // because 1.0.x sent `id` instead of `pointId` and never sent `userId`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { SightRadar, SightRadarError, verifyWebhookSignature } from "../dist/index.js";
 
 function capture(payload, status = 200) {
@@ -50,7 +50,8 @@ test("registerSelfie multipart carries userId field", async () => {
   await sr.registerSelfie("c", { userId: "u1", file: new Uint8Array([0xff, 0xd8]), filename: "s.jpg" });
   assert.ok(seen.body instanceof FormData);
   assert.equal(seen.body.get("userId"), "u1");
-  assert.equal(seen.body.has("selfieId"), false);
+  // Defaults to the engine's content id, sent so a keyed retry is the same selfie.
+  assert.equal(seen.body.get("selfieId"), createHash("sha256").update(Buffer.from([0xff, 0xd8])).digest("hex").slice(0, 32));
   assert.equal(seen.body.get("file").name, "s.jpg");
 });
 
