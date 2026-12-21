@@ -3,6 +3,7 @@
 
 import { errorForStatus, SightRadarError } from "./errors.js";
 import type {
+  RestorePhotoResult,
   Batch,
   BatchPhotosPage,
   BatchStatusesResult,
@@ -46,7 +47,7 @@ import type {
 } from "./types.js";
 
 // Keep in step with "version" in package.json (tests/client.test.mjs checks it).
-const VERSION = "1.2.1";
+const VERSION = "1.2.2";
 const DEFAULT_BASE_URL = "https://api.sightradar.com";
 
 // Retry only on these transient statuses when maxRetries > 0. A 504 is an
@@ -165,6 +166,7 @@ export class SightRadar {
       if (!res.ok) {
         let message = `request failed (${res.status})`;
         let code: string | undefined;
+        let docsUrl: string | undefined;
         let parsedBody: unknown;
         try {
           parsedBody = JSON.parse(text);
@@ -180,12 +182,17 @@ export class SightRadar {
             }
           }
           const detail = b.error_detail as Record<string, unknown> | undefined;
-          const c = b.error_code ?? (detail && typeof detail === "object" ? detail.code : undefined);
-          if (c) code = String(c);
+          const d = detail && typeof detail === "object" ? detail : undefined;
+          // Most errors send error_code; two 409s (confirmation_required,
+          // collection_not_writable) send a top-level `code` instead.
+          const c = [b.error_code, d?.code, b.code].find((v) => typeof v === "string" && v !== "");
+          if (c) code = c as string;
+          if (typeof d?.docs_url === "string" && d.docs_url !== "") docsUrl = d.docs_url;
         }
         const ra = retryAfterMs(res);
         throw errorForStatus(res.status, message, {
           code,
+          docsUrl,
           retryAfter: ra === null ? undefined : ra / 1000,
           body: parsedBody,
         });
@@ -347,11 +354,15 @@ export class SightRadar {
     );
   }
 
-  /** Undo a soft photo delete while its vectors still exist. */
-  restorePhoto(
-    collectionId: string,
-    photoId: string,
-  ): Promise<{ restored?: boolean; collection_id?: string; photo_id?: string }> {
+  /**
+   * Undo a soft photo delete while its vectors still exist.
+   *
+   * Rejects with {@link NotFoundError} whose `code` is `photo_not_found` when
+   * there is nothing to restore: the photo id was never indexed in the
+   * collection, it was already restored, or the grace-window purge removed its
+   * faces. A missing or inactive collection is also a 404, without that code.
+   */
+  restorePhoto(collectionId: string, photoId: string): Promise<RestorePhotoResult> {
     return this.request(
       `/v1/collections/${encodeURIComponent(collectionId)}/photos/${encodeURIComponent(photoId)}/restore`,
       { method: "POST" },

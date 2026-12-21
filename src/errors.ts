@@ -4,6 +4,8 @@
 export interface SightRadarErrorDetail {
   /** The API's machine-readable `error_code`, e.g. "index_in_progress". */
   code?: string;
+  /** Link to this code on sightradar.com/docs/errors (`error_detail.docs_url`), when sent. */
+  docsUrl?: string;
   /** Seconds from the `Retry-After` header, when sent. */
   retryAfter?: number;
   /** The parsed JSON error body, when there was one. */
@@ -14,6 +16,8 @@ export class SightRadarError extends Error {
   readonly statusCode?: number;
   /** The API's machine-readable `error_code` (e.g. "index_in_progress" vs "already_indexed"). */
   readonly code?: string;
+  /** Link to this code on sightradar.com/docs/errors, when the API sent one. */
+  readonly docsUrl?: string;
   /** Seconds from the `Retry-After` header, when sent. */
   readonly retryAfter?: number;
   /** The parsed JSON error body, when there was one. */
@@ -24,6 +28,7 @@ export class SightRadarError extends Error {
     this.name = "SightRadarError";
     this.statusCode = statusCode;
     this.code = detail.code;
+    this.docsUrl = detail.docsUrl;
     this.retryAfter = detail.retryAfter;
     this.body = detail.body;
     // Restore prototype chain for instanceof across transpile targets.

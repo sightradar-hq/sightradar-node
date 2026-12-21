@@ -39,6 +39,7 @@ export type {
   DeleteCollectionOptions,
   DeletePhotoOptions,
   DeletionReceipt,
+  RestorePhotoResult,
   DeletionStatus,
   BatchOp,
   BatchPhotoInput,
