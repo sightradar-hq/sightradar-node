@@ -131,6 +131,32 @@ test("errors carry code, retryAfter and body", async () => {
   });
 });
 
+test("errors fall back to a top-level code and carry docsUrl", async () => {
+  const sr = new SightRadar({ apiKey: "frs_test" });
+  script(json({ error: "collection is not writable", code: "collection_not_writable" }, 409));
+  await assert.rejects(sr.index("c", { url: "https://x/a.jpg", photoId: "p1" }), (e) => {
+    assert.equal(e.code, "collection_not_writable");
+    assert.equal(e.docsUrl, undefined);
+    return true;
+  });
+  script(
+    json(
+      {
+        error: "no photo to restore",
+        error_code: "",
+        error_detail: { code: "photo_not_found", docs_url: "https://sightradar.com/docs/errors#photo_not_found" },
+      },
+      404,
+    ),
+  );
+  await assert.rejects(sr.restorePhoto("c", "p1"), (e) => {
+    assert.equal(e.name, "NotFoundError");
+    assert.equal(e.code, "photo_not_found");
+    assert.equal(e.docsUrl, "https://sightradar.com/docs/errors#photo_not_found");
+    return true;
+  });
+});
+
 test("file index sends the engine's content id unless photoId is given", async () => {
   const sr = new SightRadar({ apiKey: "frs_test" });
   const file = new Uint8Array([0xff, 0xd8, 9, 9]);

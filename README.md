@@ -129,7 +129,7 @@ await sr.restoreCollection("event-2026");
 
 // One photo's faces only.
 await sr.deletePhoto("event-2026", "img-42");
-await sr.restorePhoto("event-2026", "img-42");
+const restored = await sr.restorePhoto("event-2026", "img-42"); // restored.restored_faces: faces back in search
 
 // Immediate erasure — NOT restorable. Once it has fully completed, the same
 // id can be started again, empty.
@@ -272,8 +272,17 @@ Error classes: `SightRadarError` (base), `AuthenticationError` (401),
 `InsufficientCreditsError` (402), `NotFoundError` (404), `RateLimitError` (429).
 Every error also carries `code` (the API's `error_code`, for example
 `"index_in_progress"`, worth retrying after `retryAfter` seconds, versus
-`"already_indexed"`, which is final), `retryAfter` and `body`. Timeouts and
-dropped connections reject with `SightRadarError` and no `statusCode`.
+`"already_indexed"`, which is final), `docsUrl` (a link to that code on
+[sightradar.com/docs/errors](https://sightradar.com/docs/errors), when sent),
+`retryAfter` and `body`. Branch on `code`, not `message`, which may change.
+Timeouts and dropped connections reject with `SightRadarError` and no
+`statusCode`.
+
+`restorePhoto` rejects with `NotFoundError` and `code` `"photo_not_found"` when
+there is nothing to restore: the photo id was never indexed in the collection,
+it was already restored, or the grace-window purge removed its faces. So
+repeating a successful restore rejects this way. A missing or inactive
+collection is also a 404, without that code.
 
 ## Image inputs
 
