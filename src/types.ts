@@ -507,6 +507,20 @@ export interface DeletionReceipt {
   [key: string]: unknown;
 }
 
+/** Answer of a successful `restorePhoto` (200). */
+export interface RestorePhotoResult {
+  restored: boolean;
+  collection_id: string;
+  photo_id: string;
+  /** Always `true` on a 200 when present. Omitted only if the engine reported no count. */
+  found?: boolean;
+  /** Faces of this photo that were soft-deleted and are searchable again (at least 1). */
+  restored_faces?: number;
+  /** The engine's own acknowledgement, echoed for audit. */
+  engine?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface DeletionStatus {
   collection_id: string;
   phase: "not_deleting" | "deletion_pending" | "deleting" | "completed" | "blocked" | string;
