@@ -525,7 +525,7 @@ export interface DeletionStatus {
   collection_id: string;
   phase: "not_deleting" | "deletion_pending" | "deleting" | "completed" | "blocked" | string;
   collection_status: "active" | "deletion_pending" | "deleting" | "deleted" | string;
-  /** The delete is complete only when phase is `completed` AND this is true. Does not cover the encrypted stored files yet. */
+  /** The delete is complete only when phase is `completed` AND this is true. */
   verified_zero: boolean;
   attempts: number;
   deletion_class?: "product" | "compliance" | string;
