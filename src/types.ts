@@ -9,7 +9,7 @@ export interface Collection {
   created_at?: string;
   /** `postgres` = the gateway's count registry, `engine` = a live engine read (for example with `verify`). */
   counts_source?: "postgres" | "engine" | string;
-  /** Present on `deletion_pending` collections: when the soft delete becomes permanent. */
+  /** Present on `deletion_pending` collections: when the soft delete can no longer be undone. */
   purge_after?: string;
 }
 
@@ -374,9 +374,9 @@ export interface SelfieResult {
 }
 
 export interface DeleteCollectionOptions {
-  /** Skip the grace window and start erasing now. Not restorable. */
+  /** Skip the grace window. Not restorable. */
   immediate?: boolean;
-  /** Audited GDPR/BIPA erasure. Implies immediate; not restorable. */
+  /** Records the GDPR/BIPA request in your audit trail. Implies immediate; not restorable. */
   compliance?: boolean;
   /** `"erase"` confirms a plain delete of a non-empty collection when the intent guard is enforced. */
   intent?: "erase" | string;
@@ -390,12 +390,12 @@ export interface DeletePhotoOptions {
 export interface DeleteSelfieOptions {
   /** Only delete the copy registered under this userId. */
   userId?: string;
-  /** Record the erasure as compliance-class in your audit trail. The delete itself is the same. */
+  /** Record the delete as compliance-class in your audit trail. The delete itself is the same. */
   compliance?: boolean;
 }
 
 export interface DeleteUserSelfiesOptions {
-  /** Record the erasure as compliance-class in your audit trail. The delete itself is the same. */
+  /** Record the delete as compliance-class in your audit trail. The delete itself is the same. */
   compliance?: boolean;
 }
 
@@ -418,7 +418,7 @@ export interface SubjectDeletion {
   deleted_count: number;
   mode: "immediate" | string;
   compliance: boolean;
-  /** Always true on success: no matching selfie remains. */
+  /** Always true on success: we looked again after the delete and found no matching selfie. */
   verified: boolean;
   /** Always false. */
   restorable: boolean;
@@ -496,12 +496,12 @@ export interface UsageStorage {
 
 /** 202 body from {@link SightRadar.deleteCollection}. */
 export interface DeletionReceipt {
-  /** `deletion_pending` for a soft delete (restorable); `deleting` once erasure is scheduled. */
+  /** `deletion_pending` for a soft delete (restorable); `deleting` once it can no longer be undone. */
   status: "deletion_pending" | "deleting" | string;
   mode?: "soft" | "immediate" | string;
   workflow_id?: string;
   restorable?: boolean;
-  /** When the grace window elapses and erasure begins. Soft deletes only. */
+  /** When the grace window ends and the delete can no longer be undone. Soft deletes only. */
   purge_after?: string;
   message?: string;
   [key: string]: unknown;
@@ -525,7 +525,7 @@ export interface DeletionStatus {
   collection_id: string;
   phase: "not_deleting" | "deletion_pending" | "deleting" | "completed" | "blocked" | string;
   collection_status: "active" | "deletion_pending" | "deleting" | "deleted" | string;
-  /** The vectors are gone only when phase is `completed` AND this is true. */
+  /** The delete is complete only when phase is `completed` AND this is true. Does not cover the encrypted stored files yet. */
   verified_zero: boolean;
   attempts: number;
   deletion_class?: "product" | "compliance" | string;
