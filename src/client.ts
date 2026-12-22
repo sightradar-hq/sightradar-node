@@ -265,10 +265,12 @@ export class SightRadar {
   /**
    * Schedule an asynchronous cascade delete of a collection.
    *
-   * SOFT by default: the collection stops serving immediately but nothing is
-   * erased until the grace window elapses, and {@link restoreCollection} undoes
-   * it. `immediate: true` starts erasing now (not restorable); `compliance: true`
-   * records an audited GDPR/BIPA erasure (implies immediate). `intent: "erase"`
+   * SOFT by default: its faces disappear from search and from the API at once, and
+   * {@link restoreCollection} undoes it until `purge_after` (7 days by default);
+   * after that it can never be restored. `immediate: true`
+   * skips the grace window (not restorable); `compliance: true` also records the
+   * GDPR/BIPA request in your audit trail (implies immediate). The encrypted files
+   * behind deleted faces are not erased yet. `intent: "erase"`
    * confirms a plain delete of a non-empty collection when the account has the
    * destructive-intent guard enforced. Poll {@link deletionStatus} for progress.
    */
@@ -301,7 +303,7 @@ export class SightRadar {
    * Works only once the deletion has completed (`status === "deleted"`). Nothing
    * from before the delete comes back: index the photos you still need again.
    * Rejects (409) while the collection is active, still being deleted, was
-   * erased as compliance-class, or has earlier work still queued. For a soft
+   * deleted as compliance-class, or has earlier work still queued. For a soft
    * delete in its grace window use {@link restoreCollection} instead. Free.
    */
   recreateCollection(collectionId: string): Promise<Collection> {
@@ -312,8 +314,10 @@ export class SightRadar {
   }
 
   /**
-   * Authoritative status of an asynchronous deletion. The vectors are gone only
-   * when `phase === "completed"` and `verified_zero === true`.
+   * Authoritative status of an asynchronous deletion. The delete is complete only
+   * when `phase === "completed"` and `verified_zero === true`: the faces and
+   * selfies were counted again, and none can be found by search or through the
+   * API. It does not cover the encrypted stored files yet.
    */
   deletionStatus(collectionId: string): Promise<DeletionStatus> {
     return this.request<DeletionStatus>(
@@ -355,12 +359,12 @@ export class SightRadar {
   }
 
   /**
-   * Undo a soft photo delete while its vectors still exist.
+   * Undo a soft photo delete during its grace window.
    *
    * Rejects with {@link NotFoundError} whose `code` is `photo_not_found` when
    * there is nothing to restore: the photo id was never indexed in the
-   * collection, it was already restored, or the grace-window purge removed its
-   * faces. A missing or inactive collection is also a 404, without that code.
+   * collection, it was already restored, or the grace window has
+   * ended. A missing or inactive collection is also a 404, without that code.
    */
   restorePhoto(collectionId: string, photoId: string): Promise<RestorePhotoResult> {
     return this.request(
@@ -372,13 +376,13 @@ export class SightRadar {
   /**
    * Delete one registered selfie by the `selfieId` you registered it with.
    *
-   * Immediate and NOT restorable: every stored version of that selfie is removed
-   * before the call resolves. An unknown or already deleted `selfieId` succeeds
+   * Immediate and NOT restorable: no stored version of that selfie can be found or
+   * used once the call resolves. An unknown or already deleted `selfieId` succeeds
    * with an empty `deleted` list. Photo faces are not touched; use
    * {@link deletePhoto} for those.
    *
    * If the same `selfieId` was registered under several users, pass `userId` to
-   * delete only that user's copy. `compliance: true` records the erasure as
+   * delete only that user's copy. `compliance: true` records the delete as
    * compliance-class in your audit trail. Free.
    *
    * Never retried automatically. It is safe to call again yourself after a 503:

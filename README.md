@@ -123,7 +123,8 @@ if (reg.face_found && reg.point_id) {
 ## Deleting (soft by default, restorable)
 
 ```ts
-// Soft delete: stops serving now, erased after the grace window. Undo with restore.
+// Soft delete: out of search and the API now. Undo with restore until
+// purge_after (7 days by default); after that it can never be restored.
 const receipt = await sr.deleteCollection("event-2026");     // receipt.restorable === true
 await sr.restoreCollection("event-2026");
 
@@ -131,16 +132,24 @@ await sr.restoreCollection("event-2026");
 await sr.deletePhoto("event-2026", "img-42");
 const restored = await sr.restorePhoto("event-2026", "img-42"); // restored.restored_faces: faces back in search
 
-// Immediate erasure — NOT restorable. Once it has fully completed, the same
+// Immediate delete — NOT restorable. Once it has fully completed, the same
 // id can be started again, empty.
 await sr.deleteCollection("event-2026", { immediate: true });
 const st = await sr.deletionStatus("event-2026");            // st.phase === "completed" && st.verified_zero
 await sr.recreateCollection("event-2026");                   // after it completed
 
-// Compliance (GDPR / BIPA) erasure — NOT restorable, audited. A collection
-// erased this way cannot be recreated under the same id.
+// Compliance (GDPR / BIPA) delete — NOT restorable, audited. A collection
+// deleted this way cannot be recreated under the same id.
 await sr.deleteCollection("old-event", { compliance: true });
 ```
+
+Deleted faces and selfies disappear from search and from the API at once. The
+encrypted files behind them stay in SightRadar's private storage for now: the step that erases
+them permanently is not running yet.
+`phase === "completed"` with `verified_zero === true`
+means the faces and selfies were counted again and none can be found; it does
+not cover those stored files yet. See
+[deleting data](https://sightradar.com/docs/guides/deleting-data).
 
 Selfie deletes are immediate and NOT restorable. They remove registered
 selfies only; photo faces stay until you call `deletePhoto`.
@@ -148,7 +157,7 @@ selfies only; photo faces stay until you call `deletePhoto`.
 ```ts
 // One selfie, by the selfieId you registered it with.
 await sr.deleteSelfie("event-2026", "selfie-7");
-// Only one user's copy, recorded as a compliance erasure.
+// Only one user's copy, recorded as a compliance request.
 await sr.deleteSelfie("event-2026", "selfie-7", { userId: "user-42", compliance: true });
 // Every selfie of one user.
 const r = await sr.deleteUserSelfies("event-2026", "user-42");
@@ -280,7 +289,7 @@ Timeouts and dropped connections reject with `SightRadarError` and no
 
 `restorePhoto` rejects with `NotFoundError` and `code` `"photo_not_found"` when
 there is nothing to restore: the photo id was never indexed in the collection,
-it was already restored, or the grace-window purge removed its faces. So
+it was already restored, or the grace window has ended. So
 repeating a successful restore rejects this way. A missing or inactive
 collection is also a 404, without that code.
 
