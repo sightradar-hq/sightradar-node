@@ -269,8 +269,7 @@ export class SightRadar {
    * {@link restoreCollection} undoes it until `purge_after` (7 days by default);
    * after that it can never be restored. `immediate: true`
    * skips the grace window (not restorable); `compliance: true` also records the
-   * GDPR/BIPA request in your audit trail (implies immediate). The encrypted files
-   * behind deleted faces are not erased yet. `intent: "erase"`
+   * GDPR/BIPA request in your audit trail (implies immediate). `intent: "erase"`
    * confirms a plain delete of a non-empty collection when the account has the
    * destructive-intent guard enforced. Poll {@link deletionStatus} for progress.
    */
@@ -317,7 +316,7 @@ export class SightRadar {
    * Authoritative status of an asynchronous deletion. The delete is complete only
    * when `phase === "completed"` and `verified_zero === true`: the faces and
    * selfies were counted again, and none can be found by search or through the
-   * API. It does not cover the encrypted stored files yet.
+   * API.
    */
   deletionStatus(collectionId: string): Promise<DeletionStatus> {
     return this.request<DeletionStatus>(
